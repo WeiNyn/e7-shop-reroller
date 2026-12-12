@@ -1,0 +1,82 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (e.g. 1.0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Determine version and tag
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            RAW="${{ inputs.version }}"
+            VERSION="${RAW#v}"
+            TAG="v${VERSION}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Check if release already has assets on tag push
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            ASSET_COUNT=$(gh release view "${{ steps.meta.outputs.tag }}" --json assets --jq '.assets | length' 2>/dev/null || echo "0")
+            if [[ "$ASSET_COUNT" -gt 0 ]]; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "Release ${{ steps.meta.outputs.tag }} already has $ASSET_COUNT asset(s); skipping duplicate upload."
+              exit 0
+            fi
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests
+        if: steps.check.outputs.skip != 'true'
+        run: ./scripts/test.sh
+
+      - name: Package release artifacts
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          if ! ./scripts/package-release.sh "${{ steps.meta.outputs.version }}" --universal; then
+            echo "::warning::Universal build failed; falling back to host architecture build."
+            ./scripts/package-release.sh "${{ steps.meta.outputs.version }}"
+          fi
+
+      - name: Verify codesign and CLI
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          codesign --verify --deep --strict build/E7ShopReroller.app
+          ./build/e7ctl --help >/dev/null
+
+      - name: Publish GitHub Release
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "$TAG" --generate-notes
+          fi

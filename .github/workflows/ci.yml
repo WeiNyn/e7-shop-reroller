@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Swift toolchain info
+        run: |
+          swift --version
+          xcodebuild -version || true
+
+      - name: Run unit tests
+        run: ./scripts/test.sh
+
+      - name: Bundle macOS app
+        run: ./scripts/bundle-app.sh
+
+      - name: Build MCP server
+        run: ./scripts/build-mcp.sh
+
+      - name: Build e7ctl CLI
+        run: swift build -c release --product e7ctl
